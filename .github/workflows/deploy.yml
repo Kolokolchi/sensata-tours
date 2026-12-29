@@ -1,0 +1,42 @@
+name: Публикация сайта
+# Файлы сайта в репозитории не хранятся: сборка берётся из черновика релиза "site", который виден только владельцу.
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # черновики релизов видны только с правом записи
+      pages: write
+      id-token: write
+      actions: write # удалить промежуточный артефакт после публикации
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Взять сборку из черновика
+        run: |
+          set -euo pipefail
+          read -r id digest < <(gh api "repos/$REPO/releases?per_page=100" --jq '[.[]|select(.draft and .tag_name=="site")][0].assets[]|select(.name=="12_Web_Hosting.zip")|"\(.id) \(.digest)"')
+          gh api -H "Accept: application/octet-stream" "repos/$REPO/releases/assets/$id" > site.zip
+          echo "${digest#sha256:}  site.zip" | sha256sum -c -
+          mkdir _site && unzip -q site.zip -d _site && rm site.zip
+          rm -f _site/README.md
+          test -f _site/index.html && test -f _site/catalog.json
+          echo "файлов: $(find _site -type f | wc -l), МБ: $(du -sm --apparent-size _site | cut -f1)"
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: _site
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: Удалить промежуточный артефакт
+        if: always()
+        run: gh api "repos/$REPO/actions/runs/${{ github.run_id }}/artifacts" --jq '.artifacts[].id' | xargs -r -I{} gh api -X DELETE "repos/$REPO/actions/artifacts/{}"
